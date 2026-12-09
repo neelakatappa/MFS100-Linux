@@ -1,5 +1,8 @@
 Created using Claude and ChatGPT
+
 Simple Project to use MFS100 with Linux for login authentication.
+
+Created and tested on Linux 7.3.7-2-cachyos with KDE Plasma 6.8.3
 
 # MFS100 Linux PAM integration
 
