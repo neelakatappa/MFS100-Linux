@@ -1,3 +1,6 @@
+Created using Claude and ChatGPT
+Simple Project to use MFS100 with Linux for login authentication.
+
 # MFS100 Linux PAM integration
 
 **Release:** 0.4.1
@@ -314,23 +317,3 @@ awk -f validate-sudo-service.awk tests/fixtures/sudo.pam
 The tests mock USB/NBIS and privileged operations; the sudo validator is also
 tested against an Arch-style `system-auth` fixture. They do not replace a test
 with a physical scanner, the actual systemd service or a live PAM session.
-
-## GitHub publication
-
-This source bundle is structured as a repository. To publish after reviewing
-all files:
-
-```sh
-git init
-git add .
-git commit -m "Initial MFS100 Linux PAM integration"
-git branch -M main
-git remote add origin YOUR_GITHUB_REPOSITORY_URL
-git push -u origin main
-```
-
-No software license is included yet. A public GitHub repository without a
-license does not grant others permission to reuse, modify or redistribute the
-code. Choose and add a license only after confirming that you have the rights
-to license the original code and any included contributions. NBIS and system
-libraries remain external dependencies under their own licenses.
