@@ -1,0 +1,99 @@
+#!/usr/bin/python3 -I
+"""PAM client for the root-owned MFS100 verification broker."""
+from __future__ import annotations
+
+import os
+import pwd
+import re
+import socket
+import syslog
+
+SOCKET_PATH = "/run/mfs100-auth.sock"
+SUPPORTED_SERVICES = {"kde", "kde-fingerprint", "sudo"}
+TIMEOUT = 5.3
+USER_RE = re.compile(r"\A[a-zA-Z0-9_.-]{1,64}\Z")
+
+
+def log(message: str, priority: int = syslog.LOG_WARNING) -> None:
+    try:
+        syslog.openlog("mfs100-pam", syslog.LOG_PID, syslog.LOG_AUTHPRIV)
+        syslog.syslog(priority, message.replace("\n", " ").replace("\r", " ")[:300])
+    except Exception:
+        pass
+
+
+def main() -> int:
+    if os.environ.get("PAM_TYPE") != "auth":
+        return 1
+    service = os.environ.get("PAM_SERVICE", "")
+    if service not in SUPPORTED_SERVICES:
+        return 1
+
+    username = os.environ.get("PAM_USER", "")
+    if not USER_RE.fullmatch(username):
+        return 1
+
+    # KDE's PAM worker runs as the desktop account. Bind PAM_USER to its UID.
+    # sudo's PAM worker is root-owned; bind PAM_USER to PAM_RUSER instead and
+    # require a root peer. The broker independently enforces SO_PEERCRED.
+    try:
+        account = pwd.getpwnam(username)
+    except KeyError:
+        log("PAM_USER has no passwd entry")
+        return 1
+    if account.pw_uid < 1000:
+        log("refusing biometric authentication for a system account")
+        return 1
+
+    if service == "sudo":
+        remote_user = os.environ.get("PAM_RUSER", "")
+        # pam_exec runs with the caller's real UID by default. With `seteuid`,
+        # it uses the PAM application's effective UID. For setuid-root sudo,
+        # that means real UID is normally the invoking account and effective
+        # UID is root. Accept real UID 0 as well for PAM implementations that
+        # normalize both IDs, but never accept an unrelated real UID.
+        if os.geteuid() != 0:
+            log("sudo PAM helper does not have effective UID 0; add seteuid to pam_exec")
+            return 1
+        if os.getuid() not in (0, account.pw_uid):
+            log("sudo PAM helper real UID does not match PAM_USER")
+            return 1
+        if not USER_RE.fullmatch(remote_user) or remote_user != username:
+            log("sudo PAM_USER does not match PAM_RUSER")
+            return 1
+    else:
+        try:
+            caller = pwd.getpwuid(os.getuid())
+        except KeyError:
+            return 1
+        if account.pw_uid != os.getuid() or caller.pw_name != username:
+            log("PAM_USER does not match the calling UID")
+            return 1
+
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(TIMEOUT)
+    try:
+        client.connect(SOCKET_PATH)
+        client.sendall(f"VERIFY {service} {username}\n".encode("ascii"))
+        chunks = bytearray()
+        while len(chunks) < 16 and not chunks.endswith(b"\n"):
+            part = client.recv(16 - len(chunks))
+            if not part:
+                break
+            chunks.extend(part)
+        reply = bytes(chunks)
+    except (OSError, TimeoutError) as exc:
+        log(f"verification broker unavailable: {exc}")
+        return 1
+    finally:
+        client.close()
+
+    if reply == b"OK\n":
+        log(f"fingerprint authentication accepted for {service} UID {account.pw_uid}", syslog.LOG_INFO)
+        return 0
+    log(f"fingerprint authentication not accepted for UID {account.pw_uid}")
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
