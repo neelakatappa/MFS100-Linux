@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.3
+
+- `verify`: an angle with too few minutiae is skipped instead of aborting the
+  whole verification (affected the broker's `0,180` search).
+- `enroll`: each capture must match at least one other capture, rather than
+  every pair passing the threshold.
+- Global `--debug` flag (also accepted after `verify`): frame, minutiae and
+  score diagnostics on stderr.
+- Verifier now handles SIGTERM so the scanner is stopped on broker timeout.
+- Broker logs the verifier's score line to syslog and waits 1 s after SIGTERM.
+- Installer keeps `first-install-backup`; uninstall restores the original
+  files even after several updates.
+- `Pillow>=9.1` (needed for `Image.Resampling`); scripts made executable.
+
 ## 0.4.2
 
 - Fix sudo PAM helper privilege handling: add `seteuid` to `pam_exec` so the

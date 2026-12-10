@@ -6,13 +6,20 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 BASE=/usr/local/lib/mfs-auth
+FIRST_BACKUP_FILE=/var/lib/mfs-auth/first-install-backup
 BACKUP_FILE=/var/lib/mfs-auth/last-install-backup
 SYSTEMD_DIR=/etc/systemd/system
-if [ ! -f "$BACKUP_FILE" ]; then
+if [ -f "$FIRST_BACKUP_FILE" ]; then
+    # Prefer the backup taken before the very first install: it holds the
+    # original system files rather than an earlier MFS100 version.
+    BACKUP_DIR=$(cat "$FIRST_BACKUP_FILE")
+elif [ -f "$BACKUP_FILE" ]; then
+    echo "Warning: no first-install record; restoring the most recent backup, which may be an earlier MFS100 version." >&2
+    BACKUP_DIR=$(cat "$BACKUP_FILE")
+else
     echo "No installation backup record found; refusing automatic PAM changes." >&2
     exit 1
 fi
-BACKUP_DIR=$(cat "$BACKUP_FILE")
 case "$BACKUP_DIR" in /var/backups/mfs100-pam/*) ;; *) echo "Invalid backup path." >&2; exit 1 ;; esac
 
 # Remove an optional sudo block first, leaving the standard password stack.
@@ -54,7 +61,7 @@ restore_or_remove validate-sudo-service.awk "$BASE/validate-sudo-service.awk" 06
 restore_or_remove mfs100-auth.service "$SYSTEMD_DIR/mfs100-auth.service" 0644
 restore_or_remove mfs100-auth.socket "$SYSTEMD_DIR/mfs100-auth.socket" 0644
 systemctl daemon-reload
-rm -f "$BACKUP_FILE"
+rm -f "$BACKUP_FILE" "$FIRST_BACKUP_FILE"
 echo "MFS100 PAM integration removed; previous KDE fingerprint PAM file restored."
 echo "The regular /etc/pam.d/kde password service was not modified."
 echo "Templates in /var/lib/mfs-auth were preserved."

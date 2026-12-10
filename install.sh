@@ -63,6 +63,8 @@ fi
 
 STAMP=$(date +%Y%m%d-%H%M%S)-$$
 BACKUP_DIR=/var/backups/mfs100-pam/$STAMP
+HAD_PREVIOUS_INSTALL=0
+[ -f /var/lib/mfs-auth/last-install-backup ] && HAD_PREVIOUS_INSTALL=1
 install -d -o root -g root -m 0700 "$BACKUP_DIR"
 if [ "$LOCAL_EXISTS" -eq 1 ]; then
     cp -p "$PAM_FILE" "$BACKUP_DIR/kde-fingerprint.pam"
@@ -123,6 +125,13 @@ mv -f "$TMP_PAM" "$PAM_FILE"
 trap - EXIT HUP INT TERM
 
 [ ! -e "$OLD_WRAPPER" ] || rm -f "$OLD_WRAPPER"
+# Keep a pointer to the pristine (first) backup so uninstall restores the
+# original system even after several updates.
+if [ "$HAD_PREVIOUS_INSTALL" -eq 0 ] && [ ! -f /var/lib/mfs-auth/first-install-backup ]; then
+    printf '%s\n' "$BACKUP_DIR" > /var/lib/mfs-auth/first-install-backup
+    chown root:root /var/lib/mfs-auth/first-install-backup
+    chmod 0600 /var/lib/mfs-auth/first-install-backup
+fi
 printf '%s\n' "$BACKUP_DIR" > /var/lib/mfs-auth/last-install-backup
 chown root:root /var/lib/mfs-auth/last-install-backup
 chmod 0600 /var/lib/mfs-auth/last-install-backup

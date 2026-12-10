@@ -64,13 +64,15 @@ def stop_process_group(proc: subprocess.Popen[bytes]) -> None:
     except ProcessLookupError:
         pass
     try:
-        proc.wait(timeout=0.4)
+        proc.wait(timeout=1.0)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         proc.wait()
+    if proc.stdout is not None:
+        proc.stdout.close()
 
 
 def reset_faillock(username: str) -> bool:
@@ -155,7 +157,7 @@ def verify_uid(peer_uid: int, service: str, requested_user: str) -> bool:
         proc = subprocess.Popen(
             command,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             cwd="/",
             env=SAFE_ENV,
@@ -167,7 +169,11 @@ def verify_uid(peer_uid: int, service: str, requested_user: str) -> bool:
         return False
 
     try:
-        result = proc.wait(timeout=PROCESS_TIMEOUT)
+        out, _ = proc.communicate(timeout=PROCESS_TIMEOUT)
+        result = proc.returncode
+        for line in out[:4096].decode("utf-8", "replace").splitlines():
+            if line.startswith("MFS100: score"):
+                log(f"UID {account.pw_uid}: {line[:120]}", syslog.LOG_INFO)
     except subprocess.TimeoutExpired:
         stop_process_group(proc)
         log(f"fingerprint verification timed out for UID {account.pw_uid}")
