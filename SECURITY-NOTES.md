@@ -68,3 +68,13 @@
 - Do not make the verifier or broker setuid. Keep them root-owned and
   non-writable by ordinary users.
 - Keep a tested password/recovery path available before editing PAM.
+- A spoofable optical sensor with `sudo` enabled means a successful spoof is
+  root. Prefer lock-screen unlock only.
+- Untested: a user-owned process may be able to start the sudo PAM stack
+  (for example `sudo -n true`) while a finger is on the sensor for another
+  reason and have that touch accepted.
+- Failed fingerprint attempts do not count toward `pam_faillock`.
+- The broker stops a verifier after 4.5 s, shorter than the 6 s capture
+  limit. The verifier now stops the scanner on SIGTERM; check `dmesg` if the
+  scanner stays busy after a timeout.
+

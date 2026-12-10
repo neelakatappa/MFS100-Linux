@@ -1,12 +1,13 @@
-Created using Claude and ChatGPT
-
-Simple Project to use MFS100 with Linux for login authentication.
-
-Created and tested on Linux 7.3.7-2-cachyos with KDE Plasma 6.8.3
-
 # MFS100 Linux PAM integration
 
-**Release:** 0.4.1
+Simple project to use the MFS100 with Linux for login authentication.
+Created using Claude and ChatGPT. Created and tested on CachyOS (Arch-based,
+kernel 7.3.7-2-cachyos) with KDE Plasma 6.8.3.
+
+This is an unofficial community project, not affiliated with or endorsed by
+Mantra Softech.
+
+**Release:** 0.4.3
 
 A Linux integration for the **Mantra MFS100 optical fingerprint scanner** using
 USB capture, NIST NBIS minutiae extraction/matching, a root-owned systemd
@@ -37,7 +38,7 @@ PAM setup is supplied as a separate opt-in step and must be tested locally.
 ## Repository layout
 
 ```text
-mfs100-pam/
+mfs100-linux/
 ├── mfs_auth.py                 # USB capture, image processing, NBIS matching
 ├── mfs100-pam-auth             # PAM client (desktop UID for KDE; root for sudo)
 ├── mfs100-authd.py             # root systemd socket broker
@@ -270,6 +271,21 @@ intact. A pre-removal backup is saved in `/var/backups/mfs100-pam/`.
   failed attempt falls through to the password prompt after the helper returns.
 - The fingerprint match is local authentication; it does not create a passkey
   and is not a FIDO2/WebAuthn authenticator.
+
+## Debugging
+
+Run the verifier by hand with `--debug` to see scanner, frame, minutiae and
+score diagnostics on stderr:
+
+```sh
+sudo python3 /usr/local/lib/mfs-auth/mfs_auth.py --debug --user "$USER" verify
+```
+
+The broker logs each verification score to the journal:
+`journalctl -t mfs100-authd -b`.
+
+Enrolment accepts a finger when every capture matches at least one other
+capture at the threshold, so deliberately varied placements are allowed.
 
 ## Backup and restore
 

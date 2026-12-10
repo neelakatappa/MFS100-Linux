@@ -9,6 +9,7 @@ Examples (run as root):
   mfs_auth.py --user alice enroll right-index
   mfs_auth.py --user alice calibrate right-index
   mfs_auth.py --user alice verify --tries 1
+  mfs_auth.py --debug --user alice verify      # frame, minutiae and score diagnostics on stderr
 
 The PAM helper calls `verify` with a fixed user, database root, timeout and
 threshold.  Do not make this file or its parent directories writable by users.
@@ -24,6 +25,7 @@ import os
 import pwd
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -58,6 +60,8 @@ LOCK_FILE = Path("/run/mfs100-auth.lock")
 MARK = re.compile(b"\xff\x00.\x00\xff", re.S)
 FINGER_RE = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}\Z")
 
+DEBUG = False
+
 PROMPTS = (
     "centre of the finger pad",
     "slightly to the left",
@@ -66,6 +70,12 @@ PROMPTS = (
     "slightly lower (more joint side)",
     "centre again, lighter pressure",
 )
+
+
+def dbg(message: str) -> None:
+    """Diagnostic output on stderr (enabled with --debug)."""
+    if DEBUG:
+        print(f"[debug {time.strftime('%H:%M:%S')}] {message}", file=sys.stderr)
 
 
 class AuthError(Exception):
@@ -262,6 +272,7 @@ def read_stream(from_file: Optional[str] = None) -> bytes:
             raise AuthError(f"cannot read raw capture file: {exc}") from exc
         if len(data) > MAX_RAW_BYTES:
             raise AuthError("raw capture file exceeds the permitted size")
+        dbg(f"read {len(data)} bytes from {from_file}")
         return data
 
     try:
@@ -276,6 +287,7 @@ def read_stream(from_file: Optional[str] = None) -> bytes:
         raise AuthError(f"could not enumerate USB devices: {exc}") from exc
     if device is None:
         raise AuthError("MFS100 not found; check the USB cable and device permissions")
+    dbg(f"scanner found on bus {device.bus} address {device.address}")
 
     detached_kernel_driver = False
     claimed = False
@@ -302,7 +314,8 @@ def read_stream(from_file: Optional[str] = None) -> bytes:
         started = True
         device.ctrl_transfer(0x40, 0xBC, 0, 0, timeout=2000)
 
-        deadline = time.monotonic() + MAX_CAPTURE_SECONDS
+        t_start = time.monotonic()
+        deadline = t_start + MAX_CAPTURE_SECONDS
         while total < STREAM_BYTES and time.monotonic() < deadline:
             remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
             try:
@@ -342,6 +355,7 @@ def read_stream(from_file: Optional[str] = None) -> bytes:
 
     if not chunks:
         raise AuthError("scanner returned no image data")
+    dbg(f"read {total} bytes in {time.monotonic() - t_start:.2f}s")
     return b"".join(chunks)
 
 
@@ -435,12 +449,15 @@ def ridge_period(image: Image.Image, foreground: np.ndarray) -> Optional[float]:
 def best_image(buf: bytes, skip: int = SKIP_FRAMES):
     frames = split_frames(buf)
     best = None
-    for frame in frames[skip:]:
+    dbg(f"{len(frames)} frames found; ignoring the first {skip} (warm-up)")
+    for index, frame in enumerate(frames[skip:], start=skip):
         image, foreground = process(frame)
         coverage = float(foreground.mean())
         if coverage < MIN_FG:
+            dbg(f"frame {index}: finger area {coverage:.0%} is below {MIN_FG:.0%}; skipped")
             continue
         quality = sharpness(image, foreground) * coverage
+        dbg(f"frame {index}: finger area {coverage:.0%}, quality {quality:.1f}")
         if best is None or quality > best[0]:
             best = (quality, image, foreground, coverage)
     return best, len(frames)
@@ -462,6 +479,7 @@ def extract(image_path: Path, output_root: Path) -> tuple[Path, int]:
             lines = sum(1 for line in handle if line.strip())
     except (OSError, UnicodeError) as exc:
         raise AuthError("could not read the XYT template") from exc
+    dbg(f"mindtct: {lines} minutiae in {xyt_path.name}")
     return xyt_path, lines
 
 
@@ -476,6 +494,7 @@ def score(probe_xyt: Path, gallery_xyt: Path) -> int:
         raise AuthError("bozorth3 returned an invalid match score") from exc
     if value < 0 or value > 100000:
         raise AuthError("bozorth3 returned an out-of-range match score")
+    dbg(f"bozorth3: {probe_xyt.name} vs {gallery_xyt.parent.name}/{gallery_xyt.name} = {value}")
     return value
 
 
@@ -573,6 +592,15 @@ def calibrate_templates(xyt_paths: list[Path]) -> list[int]:
     return values
 
 
+def score_matrix(xyt_paths: list[Path]) -> list[list[int]]:
+    size = len(xyt_paths)
+    matrix = [[0] * size for _ in range(size)]
+    for i in range(size):
+        for j in range(i + 1, size):
+            matrix[i][j] = matrix[j][i] = score(xyt_paths[i], xyt_paths[j])
+    return matrix
+
+
 def _replace_enrolment(stage: Path, target: Path) -> None:
     backup: Optional[Path] = None
     if target.exists():
@@ -636,17 +664,26 @@ def cmd_enroll(args) -> int:
             raise AuthError("at least two good captures are required; existing enrolment was preserved")
 
         staged_templates = sorted(stage.glob("[0-9][0-9].xyt"))
-        genuine_scores = calibrate_templates(staged_templates)
+        matrix = score_matrix(staged_templates)
+        genuine_scores = [matrix[i][j] for i in range(len(matrix)) for j in range(i + 1, len(matrix))]
         if not genuine_scores:
             raise AuthError("could not calculate genuine-match scores")
         print(
             f"Genuine sample scores: min {min(genuine_scores)}, "
             f"median {int(np.median(genuine_scores))}, max {max(genuine_scores)}"
         )
-        if min(genuine_scores) < args.threshold:
+        # Captures at deliberately different placements overlap less, so
+        # require every template to match at least one other, not all of them.
+        isolated = [
+            staged_templates[i].name
+            for i in range(len(matrix))
+            if max(score_ij for j, score_ij in enumerate(matrix[i]) if j != i) < args.threshold
+        ]
+        if isolated:
             raise AuthError(
-                f"lowest genuine score is below threshold {args.threshold}; "
-                "enrolment not installed. Re-capture more consistently or review the threshold."
+                f"capture(s) {', '.join(isolated)} do not match any other capture at threshold "
+                f"{args.threshold}; enrolment not installed. Re-capture those placements with "
+                "firmer contact or more overlap with the others."
             )
 
         _replace_enrolment(stage, target)
@@ -672,7 +709,8 @@ def cmd_calibrate(args) -> int:
     )
     print(f"Current threshold: {args.threshold}. This is not a false-acceptance test.")
     if min(values) < args.threshold:
-        print("WARNING: at least one genuine pair falls below the threshold.")
+        print("Note: some pairs score below the threshold. That is normal for captures at different "
+              "placements, but each capture should match at least one other.")
     return 0
 
 
@@ -730,11 +768,14 @@ def cmd_verify(args) -> int:
                         else:
                             if not image_path.exists():
                                 raise AuthError("rotation image is unavailable")
-                            candidate = rotated_xyt(image_path, angle, temp_dir / f"probe-r{angle}")
+                            try:
+                                candidate = rotated_xyt(image_path, angle, temp_dir / f"probe-r{angle}")
+                            except AuthError as exc:
+                                dbg(f"skipping rotation {angle}: {exc}")
+                                continue
                         for template in gallery:
                             current = score(candidate, template)
-                            if args.debug:
-                                print(f"  rotation {angle:>4} deg: score {current}", file=sys.stderr)
+                            dbg(f"rotation {angle:>4} deg vs {template.name}: score {current}")
                             if current > best_score:
                                 best_score, best_angle = current, angle
                             if current >= args.threshold:
@@ -788,6 +829,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--from-file", help=argparse.SUPPRESS)
     parser.add_argument("--skip", type=int, default=SKIP_FRAMES, choices=range(0, 8))
     parser.add_argument("--threshold", type=int, default=DEFAULT_THRESHOLD)
+    parser.add_argument("--debug", action="store_true", help="print diagnostics on stderr")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     enroll = subparsers.add_parser("enroll", help="enrol fingerprint samples for a Linux account")
@@ -800,7 +842,8 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument("--finger", help="limit matching to one enrolled finger")
     verify.add_argument("--tries", type=int, default=1, choices=range(1, 4))
     verify.add_argument("--angles", type=_parse_angles, default=[0, 180, -30, 30, 90, -90])
-    verify.add_argument("--debug", action="store_true", help="print per-angle scores")
+    verify.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
+                        help="print diagnostics on stderr")
     verify.set_defaults(handler=cmd_verify)
 
     calibrate = subparsers.add_parser("calibrate", help="show genuine-match score distribution")
@@ -813,9 +856,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _terminate(_signum, _frame) -> None:
+    # Raise so that `finally` blocks run and the scanner is told to stop.
+    raise KeyboardInterrupt
+
+
 def main(argv: Optional[list[str]] = None) -> int:
+    global DEBUG
     parser = build_parser()
     args = parser.parse_args(argv)
+    DEBUG = bool(getattr(args, "debug", False))
+    signal.signal(signal.SIGTERM, _terminate)
+    dbg(f"command={args.command} user={args.user} threshold={args.threshold}")
     if not 1 <= args.threshold <= 100000:
         parser.error("--threshold must be between 1 and 100000")
     if args.command in {"enroll", "verify", "calibrate"} and not args.user:
